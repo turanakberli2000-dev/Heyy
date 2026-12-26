@@ -1,0 +1,379 @@
+name: Soup APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Fayllar
+        run: |
+          mkdir -p app/src/main/java/az/soup
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'az.soup'
+            compileSdk 34
+            defaultConfig { applicationId 'az.soup'; minSdk 26; targetSdk 34; versionCode 3; versionName '3.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
+            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <queries>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              <intent>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+              </intent>
+            </queries>
+            <application android:label="Heyy" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:showWhenLocked="true" android:turnScreenOn="true" android:launchMode="singleTask">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".WakeService" android:foregroundServiceType="microphone"/>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/az/soup/MainActivity.java <<'EOF'
+          package az.soup;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.ResolveInfo;
+          import android.database.Cursor;
+          import android.media.MediaPlayer;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.MediaStore;
+          import android.speech.RecognizerIntent;
+          import android.widget.*;
+          import android.speech.tts.TextToSpeech;
+          import android.media.AudioManager;
+          import android.hardware.camera2.CameraManager;
+          import android.provider.Settings;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+            TextView text;
+            MediaPlayer player;
+            TextToSpeech tts;
+            boolean azVoice;
+
+            int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+            GradientDrawable shape(int radius, int... colors) {
+              GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
+              g.setCornerRadius(dp(radius));
+              return g;
+            }
+
+            TextView label(String t, int size, int color, GradientDrawable bg) {
+              TextView v = new TextView(this);
+              v.setText(t);
+              v.setTextSize(size);
+              v.setTextColor(color);
+              v.setGravity(17);
+              v.setPadding(dp(20), dp(14), dp(20), dp(14));
+              if (bg != null) v.setBackground(bg);
+              return v;
+            }
+
+            void add(LinearLayout box, android.view.View v, int w, int h, int top) {
+              LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
+              lp.topMargin = dp(top);
+              box.addView(v, lp);
+            }
+
+            public void onCreate(Bundle b) {
+              super.onCreate(b);
+              getWindow().setStatusBarColor(Color.rgb(12, 10, 40));
+              getWindow().setNavigationBarColor(Color.rgb(40, 14, 70));
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setGravity(17);
+              box.setPadding(dp(24), dp(24), dp(24), dp(24));
+              TextView title = label("H E Y Y", 44, Color.WHITE, null);
+              title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+              title.setShadowLayer(dp(12), 0, 0, Color.rgb(0, 220, 255));
+              add(box, title, -2, -2, 0);
+              add(box, label("Sənin səsli köməkçin", 16, Color.rgb(170, 175, 220), null), -2, -2, 0);
+              text = label("Salam, mən Heyy-əm", 22, Color.WHITE, shape(24, 0x22FFFFFF, 0x11FFFFFF));
+              add(box, text, dp(420) > getResources().getDisplayMetrics().widthPixels ? -1 : dp(420), -2, 24);
+              GradientDrawable round = shape(100, Color.rgb(0, 210, 255), Color.rgb(140, 60, 255), Color.rgb(255, 60, 170));
+              round.setStroke(dp(8), 0x44FFFFFF);
+              TextView talk = label("🎤", 64, Color.WHITE, round);
+              talk.setOnClickListener(v -> listen());
+              add(box, talk, dp(180), dp(180), 32);
+              android.animation.ObjectAnimator pulse = android.animation.ObjectAnimator.ofPropertyValuesHolder(talk,
+                android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.08f),
+                android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.08f));
+              pulse.setDuration(900);
+              pulse.setRepeatCount(-1);
+              pulse.setRepeatMode(2);
+              pulse.start();
+              String[][] chips = {{"🎵 Musiqi", "⏹ Dayandır", "🕒 Saat"}, {"🔦 Fənəri yandır", "🌙 Fənəri söndür"}};
+              String[][] cmds = {{"musiqi", "dayandır", "saat"}, {"fənəri yandır", "fənəri söndür"}};
+              for (int r = 0; r < chips.length; r++) {
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(17);
+                for (int k = 0; k < chips[r].length; k++) {
+                  String cmd = cmds[r][k];
+                  TextView chip = label(chips[r][k], 14, Color.WHITE, shape(30, 0x33FFFFFF, 0x22FFFFFF));
+                  chip.setPadding(dp(12), dp(10), dp(12), dp(10));
+                  chip.setOnClickListener(v -> run(norm(cmd)));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                  lp.setMargins(dp(4), 0, dp(4), 0);
+                  row.addView(chip, lp);
+                }
+                add(box, row, -1, -2, r == 0 ? 36 : 8);
+              }
+              TextView wake = label("✨ “Heyy” oyanmasını aç / söndür", 16, Color.WHITE, shape(30, Color.rgb(110, 60, 230), Color.rgb(220, 50, 150)));
+              wake.setOnClickListener(v -> toggleWake());
+              add(box, wake, -2, -2, 28);
+              ScrollView scroll = new ScrollView(this);
+              scroll.setFillViewport(true);
+              scroll.setBackground(shape(0, Color.rgb(12, 10, 40), Color.rgb(40, 14, 70)));
+              scroll.addView(box);
+              setContentView(scroll);
+              tts = new TextToSpeech(this, st -> {
+                if (st == TextToSpeech.SUCCESS) azVoice = tts.setLanguage(new Locale("az", "AZ")) >= 0;
+              });
+              String p = Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_AUDIO" : "android.permission.READ_EXTERNAL_STORAGE";
+              requestPermissions(new String[]{p, "android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS"}, 1);
+              onNewIntent(getIntent());
+            }
+
+            void say(String s) {
+              text.setText(s);
+              if (azVoice) tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "s");
+            }
+
+            protected void onNewIntent(Intent i) {
+              super.onNewIntent(i);
+              String c = i.getStringExtra("cmd");
+              i.removeExtra("cmd");
+              if (c == null) return;
+              if (c.isEmpty()) say("Buyurun, düyməni basın");
+              else { text.setText(c); run(c); }
+            }
+
+            void toggleWake() {
+              Intent s = new Intent(this, WakeService.class);
+              if (WakeService.on) { stopService(s); say("Oyanma söndürüldü"); return; }
+              if (!Settings.canDrawOverlays(this)) {
+                say("“Digər proqramların üzərində göstər” icazəsini verin");
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                return;
+              }
+              if (checkSelfPermission("android.permission.RECORD_AUDIO") != 0) { say("Mikrofona icazə verin"); return; }
+              startForegroundService(s);
+              say("Heyy dinləyir");
+            }
+
+            void listen() {
+              WakeService.paused = true;
+              Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "az-AZ");
+              try { startActivityForResult(i, 2); }
+              catch (Exception e) { text.setText("Google səs tanıması tapılmadı"); }
+            }
+
+            protected void onActivityResult(int req, int res, Intent data) {
+              WakeService.paused = false;
+              if (req != 2 || res != RESULT_OK || data == null) return;
+              String said = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).get(0);
+              text.setText(said);
+              run(norm(said));
+            }
+
+            static String norm(String s) {
+              return s.toLowerCase(Locale.ROOT).replace("\u0307", "").replace('ı', 'i').trim();
+            }
+
+            static String clean(String s, String words) {
+              for (String w : words.split(",")) s = s.replace(norm(w), " ");
+              return s.replaceAll("\\s+", " ").trim();
+            }
+
+            void run(String c) {
+              AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+              if (c.contains("saat")) { say("Saat " + new java.text.SimpleDateFormat("HH:mm").format(new Date())); return; }
+              if (c.contains("fənər")) {
+                boolean light = !(c.contains("söndür") || c.contains("bağla"));
+                try {
+                  CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
+                  cm.setTorchMode(cm.getCameraIdList()[0], light);
+                  say(light ? "Fənər yandı" : "Fənər söndü");
+                } catch (Exception e) { say("Fənər tapılmadı"); }
+                return;
+              }
+              if (c.startsWith("səsi")) {
+                boolean down = c.contains("azalt") || c.contains("aşaği");
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, down ? AudioManager.ADJUST_LOWER : AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                return;
+              }
+              if (c.contains("google") || c.contains("qugl")) {
+                if (locked()) return;
+                String q = clean(c, "google-da,google da,googleda,google,qugl,axtar,aç");
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))));
+                return;
+              }
+              if (c.contains("dayandir") || c.contains("saxla")) { stop(); return; }
+              if (c.contains("youtube") || c.contains("yutub")) {
+                youtube(clean(c, "youtube-da,youtube da,youtubeda,youtube,yutubda,yutub,musiqisini,musiqi,mahnısını,mahnı,səsləndir,qoş,oxut,aç"));
+                return;
+              }
+              if (c.contains("musiqi") || c.contains("mahni") || c.contains("səsləndir")) {
+                music(clean(c, "musiqisini,musiqi,mahnısını,mahnı,səsləndir,qoş,oxut,aç"));
+                return;
+              }
+              String name = clean(c, "proqramını,proqramına,proqrama,proqramı,daxil ol,aç,gir");
+              Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+              for (ResolveInfo r : getPackageManager().queryIntentActivities(main, 0)) {
+                String label = norm(r.loadLabel(getPackageManager()).toString());
+                if (!name.isEmpty() && label.contains(name)) {
+                  if (locked()) return;
+                  say("Açıram");
+                  startActivity(getPackageManager().getLaunchIntentForPackage(r.activityInfo.packageName));
+                  return;
+                }
+              }
+              say("Başa düşmədim");
+            }
+
+            boolean locked() {
+              boolean l = ((KeyguardManager) getSystemService(KEYGUARD_SERVICE)).isKeyguardLocked();
+              if (l) say("Əvvəlcə kilidi açın");
+              return l;
+            }
+
+            void youtube(String q) {
+              if (locked()) return;
+              stop();
+              Intent i = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+              i.setPackage("com.google.android.youtube");
+              i.putExtra(SearchManager.QUERY, q.isEmpty() ? "musiqi" : q);
+              try { startActivity(i); }
+              catch (Exception e) {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q))));
+              }
+            }
+
+            void music(String q) {
+              List<Uri> found = new ArrayList<>();
+              Uri all = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+              try (Cursor c = getContentResolver().query(all, new String[]{"_id", "title"}, "is_music != 0", null, null)) {
+                while (c != null && c.moveToNext())
+                  if (norm(String.valueOf(c.getString(1))).contains(q))
+                    found.add(ContentUris.withAppendedId(all, c.getLong(0)));
+              } catch (SecurityException e) { text.setText("Musiqiyə icazə verin"); return; }
+              if (found.isEmpty()) { text.setText("Mahnı tapılmadı"); return; }
+              stop();
+              player = MediaPlayer.create(this, found.get(new Random().nextInt(found.size())));
+              if (player != null) player.start();
+            }
+
+            void stop() {
+              if (player != null) { player.release(); player = null; }
+            }
+
+            protected void onDestroy() { stop(); if (tts != null) tts.shutdown(); super.onDestroy(); }
+          }
+          EOF
+          cat > app/src/main/java/az/soup/WakeService.java <<'EOF'
+          package az.soup;
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.speech.*;
+
+          public class WakeService extends Service implements RecognitionListener {
+            static volatile boolean on, paused;
+            final Handler handler = new Handler(Looper.getMainLooper());
+            SpeechRecognizer rec;
+
+            public IBinder onBind(Intent i) { return null; }
+
+            public int onStartCommand(Intent i, int flags, int id) {
+              if (on) return START_NOT_STICKY;
+              on = true;
+              paused = false;
+              getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel("soup", "Heyy", NotificationManager.IMPORTANCE_LOW));
+              startForeground(1, new Notification.Builder(this, "soup")
+                .setContentTitle("Heyy dinləyir").setSmallIcon(android.R.drawable.ic_btn_speak_now).build());
+              rec = SpeechRecognizer.createSpeechRecognizer(this);
+              rec.setRecognitionListener(this);
+              again(0);
+              return START_NOT_STICKY;
+            }
+
+            final Runnable start = () -> {
+              if (!on) return;
+              if (paused) { again(2000); return; }
+              Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "az-AZ");
+              rec.startListening(i);
+            };
+
+            void again(long ms) {
+              handler.removeCallbacks(start);
+              handler.postDelayed(start, ms);
+            }
+
+            public void onResults(Bundle b) {
+              java.util.ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+              if (!paused && r != null && !r.isEmpty()) {
+                String s = MainActivity.norm(r.get(0)).replace(",", "");
+                for (String w : new String[]{"heyy", "hey", "hei", "hej", "hay", "ey"}) {
+                  if ((s + " ").startsWith(w + " ")) {
+                    startActivity(new Intent(this, MainActivity.class)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("cmd", s.substring(w.length()).trim()));
+                    break;
+                  }
+                }
+              }
+              again(500);
+            }
+
+            public void onError(int e) { again(1500); }
+            public void onReadyForSpeech(Bundle b) {}
+            public void onBeginningOfSpeech() {}
+            public void onRmsChanged(float f) {}
+            public void onBufferReceived(byte[] b) {}
+            public void onEndOfSpeech() {}
+            public void onPartialResults(Bundle b) {}
+            public void onEvent(int t, Bundle b) {}
+
+            public void onDestroy() {
+              on = false;
+              handler.removeCallbacks(start);
+              if (rec != null) rec.destroy();
+              super.onDestroy();
+            }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: Soup, path: app/build/outputs/apk/debug/app-debug.apk}
